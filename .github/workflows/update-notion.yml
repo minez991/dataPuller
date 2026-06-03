@@ -1,0 +1,39 @@
+name: Update A-share Notion dashboard
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_date:
+        description: "Optional trade date to backfill, e.g. 20260603 or 2026-06-03"
+        required: false
+        type: string
+  schedule:
+    # Weekdays at 16:30 China time, after the A-share close.
+    - cron: "30 8 * * 1-5"
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Update Notion
+        env:
+          NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
+          NOTION_DATABASE_ID: ${{ secrets.NOTION_DATABASE_ID }}
+          # Optional: override when backfilling, e.g. 20260603.
+          TARGET_DATE: ${{ inputs.target_date }}
+        run: python src/a_share_notion_sync.py
