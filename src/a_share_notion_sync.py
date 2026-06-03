@@ -231,6 +231,29 @@ def fetch_pool_count(func_name: str, date_yyyymmdd: str) -> int:
         return 0
 
 
+def fetch_akshare_limit_counts(date_yyyymmdd: str) -> tuple[int, int] | None:
+    try:
+        up_df = retry_akshare(
+            f"AKShare limit-up pool {date_yyyymmdd}",
+            ak.stock_zt_pool_em,
+            date=date_yyyymmdd,
+            attempts=2,
+        )
+        down_df = retry_akshare(
+            f"AKShare limit-down pool {date_yyyymmdd}",
+            ak.stock_zt_pool_dtgc_em,
+            date=date_yyyymmdd,
+            attempts=2,
+        )
+    except Exception as exc:
+        print(
+            f"Failed to fetch AKShare limit pools for {date_yyyymmdd}: {exc}",
+            file=sys.stderr,
+        )
+        return None
+    return (0 if up_df is None else len(up_df), 0 if down_df is None else len(down_df))
+
+
 def fetch_indexes() -> dict[str, dict[str, float | None]]:
     targets = ["上证指数", "深证成指", "创业板指"]
     try:
@@ -289,24 +312,6 @@ def prepare_tushare_batch(
         )
         if daily is not None and not daily.empty:
             batch["daily"][date_yyyymmdd] = daily.copy()
-
-    try:
-        limits = retry_tushare(
-            "Tushare stk_limit range",
-            pro.stk_limit,
-            start_date=start,
-            end_date=end,
-            fields="ts_code,trade_date,up_limit,down_limit",
-        )
-    except Exception as exc:
-        print(
-            f"Tushare stk_limit range failed: {exc}; will fetch limits per day",
-            file=sys.stderr,
-        )
-        limits = None
-    if limits is not None and not limits.empty:
-        for trade_date, frame in limits.groupby("trade_date"):
-            batch["limits"][str(trade_date)] = frame.copy()
 
     targets = {
         "上证指数": "000001.SH",
@@ -399,26 +404,30 @@ def fetch_tushare_summary(
     turnover = numeric_series(daily, "amount").fillna(0)
     close = numeric_series(daily, "close")
 
-    limit_up_count = 0
-    limit_down_count = 0
-    try:
-        limits = (batch or {}).get("limits", {}).get(date_yyyymmdd)
-        if limits is None:
-            limits = retry_tushare(
-                "Tushare stk_limit",
-                pro.stk_limit,
-                trade_date=date_yyyymmdd,
-                fields="ts_code,trade_date,up_limit,down_limit",
-            )
-        if limits is not None and not limits.empty:
-            merged = daily[["ts_code", "close"]].merge(limits, on="ts_code", how="left")
-            merged_close = numeric_series(merged, "close")
-            up_limit = numeric_series(merged, "up_limit")
-            down_limit = numeric_series(merged, "down_limit")
-            limit_up_count = int((merged_close.round(3) >= up_limit.round(3)).sum())
-            limit_down_count = int((merged_close.round(3) <= down_limit.round(3)).sum())
-    except Exception as exc:
-        print(f"Failed to calculate Tushare limit counts: {exc}", file=sys.stderr)
+    limit_counts = fetch_akshare_limit_counts(date_yyyymmdd)
+    if limit_counts is None:
+        limit_up_count = 0
+        limit_down_count = 0
+        try:
+            limits = (batch or {}).get("limits", {}).get(date_yyyymmdd)
+            if limits is None:
+                limits = retry_tushare(
+                    "Tushare stk_limit",
+                    pro.stk_limit,
+                    trade_date=date_yyyymmdd,
+                    fields="ts_code,trade_date,up_limit,down_limit",
+                )
+            if limits is not None and not limits.empty:
+                merged = daily[["ts_code", "close"]].merge(limits, on="ts_code", how="left")
+                merged_close = numeric_series(merged, "close")
+                up_limit = numeric_series(merged, "up_limit")
+                down_limit = numeric_series(merged, "down_limit")
+                limit_up_count = int((merged_close.round(3) >= up_limit.round(3)).sum())
+                limit_down_count = int((merged_close.round(3) <= down_limit.round(3)).sum())
+        except Exception as exc:
+            print(f"Failed to calculate Tushare limit counts: {exc}", file=sys.stderr)
+    else:
+        limit_up_count, limit_down_count = limit_counts
 
     return MarketSummary(
         trade_date=trade_date,
