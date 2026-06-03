@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       target_date:
-        description: "Optional trade date to backfill, e.g. 20260603 or 2026-06-03"
+        description: "Optional date or range, e.g. 20260603 or 20260601-20260604"
         required: false
         type: string
   schedule:
@@ -14,7 +14,7 @@ on:
 jobs:
   update:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     permissions:
       contents: read
 
@@ -35,6 +35,6 @@ jobs:
           NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
           NOTION_DATABASE_ID: ${{ secrets.NOTION_DATABASE_ID }}
           TUSHARE_TOKEN: ${{ secrets.TUSHARE_TOKEN }}
-          # Optional: override when backfilling, e.g. 20260603.
+          # Optional: override when backfilling, e.g. 20260603 or 20260601-20260604.
           TARGET_DATE: ${{ inputs.target_date }}
         run: python src/a_share_notion_sync.py

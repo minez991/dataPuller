@@ -58,7 +58,14 @@ GitHub Actions 默认在 A 股交易日收盘后运行：
 - 北京时间周一到周五 16:30
 - UTC 时间周一到周五 08:30
 
-也可以在 Actions 页面手动运行，并填写 `target_date` 回填某一天，例如 `20260603`。
+也可以在 Actions 页面手动运行，并填写 `target_date` 回填：
+
+- 单日：`20260603`
+- 范围：`20260601-20260604`
+
+范围回填会自动跳过非交易日。配置了 `TUSHARE_TOKEN` 时，脚本会复用 Tushare client 和交易日历；全市场日线按交易日拉取，指数和涨跌停数据尽量批量拉取，减少不必要的重复 API 调用。
+
+历史日期回填需要 `TUSHARE_TOKEN`。AKShare 在这个项目里只作为当天实时行情 fallback，避免把当天数据误写到历史日期。
 
 ## 本地运行
 
@@ -66,7 +73,7 @@ GitHub Actions 默认在 A 股交易日收盘后运行：
 $env:NOTION_TOKEN="secret_xxx"
 $env:NOTION_DATABASE_ID="xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
 $env:TUSHARE_TOKEN="xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-$env:TARGET_DATE="20260603"
+$env:TARGET_DATE="20260601-20260604"
 python src/a_share_notion_sync.py
 ```
 
