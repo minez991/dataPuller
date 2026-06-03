@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 from dataclasses import dataclass
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -15,6 +16,8 @@ import requests
 CN_TZ = ZoneInfo("Asia/Shanghai")
 NOTION_API_BASE = "https://api.notion.com/v1"
 NOTION_VERSION = os.getenv("NOTION_VERSION", "2022-06-28")
+AKSHARE_ATTEMPTS = int(os.getenv("AKSHARE_ATTEMPTS", "4"))
+AKSHARE_RETRY_SECONDS = float(os.getenv("AKSHARE_RETRY_SECONDS", "8"))
 
 
 @dataclass(frozen=True)
@@ -93,9 +96,28 @@ def target_date() -> datetime:
     raise ValueError("TARGET_DATE must be YYYYMMDD or YYYY-MM-DD")
 
 
+def retry_akshare(label: str, func, *args, attempts: int = AKSHARE_ATTEMPTS, **kwargs):
+    last_exc: Exception | None = None
+    for attempt in range(1, attempts + 1):
+        try:
+            return func(*args, **kwargs)
+        except Exception as exc:
+            last_exc = exc
+            if attempt == attempts:
+                break
+            delay = AKSHARE_RETRY_SECONDS * attempt
+            print(
+                f"{label} failed on attempt {attempt}/{attempts}: {exc}; "
+                f"retrying in {delay:.0f}s",
+                file=sys.stderr,
+            )
+            time.sleep(delay)
+    raise RuntimeError(f"{label} failed after {attempts} attempts") from last_exc
+
+
 def is_trade_day(day: datetime) -> bool:
     try:
-        calendar = ak.tool_trade_date_hist_sina()
+        calendar = retry_akshare("trade calendar", ak.tool_trade_date_hist_sina)
     except Exception as exc:
         print(f"Failed to fetch trade calendar: {exc}; continuing anyway", file=sys.stderr)
         return True
@@ -119,7 +141,7 @@ def fetch_pool_count(func_name: str, date_yyyymmdd: str) -> int:
         print(f"AKShare missing {func_name}; returning 0", file=sys.stderr)
         return 0
     try:
-        df = func(date=date_yyyymmdd)
+        df = retry_akshare(func_name, func, date=date_yyyymmdd, attempts=2)
         return 0 if df is None else len(df)
     except Exception as exc:
         print(f"Failed to fetch {func_name}: {exc}; returning 0", file=sys.stderr)
@@ -129,7 +151,9 @@ def fetch_pool_count(func_name: str, date_yyyymmdd: str) -> int:
 def fetch_indexes() -> dict[str, dict[str, float | None]]:
     targets = ["上证指数", "深证成指", "创业板指"]
     try:
-        df = ak.stock_zh_index_spot_em(symbol="沪深重要指数")
+        df = retry_akshare(
+            "index spot data", ak.stock_zh_index_spot_em, symbol="沪深重要指数"
+        )
     except Exception as exc:
         print(f"Failed to fetch index data: {exc}; returning empty indexes", file=sys.stderr)
         return {name: {"latest": None, "pct_chg": None} for name in targets}
@@ -158,7 +182,7 @@ def to_float(value) -> float | None:
 
 
 def fetch_market_summary(day: datetime) -> MarketSummary:
-    spot_df = ak.stock_zh_a_spot_em()
+    spot_df = retry_akshare("A-share spot data", ak.stock_zh_a_spot_em)
     pct_chg = numeric_series(spot_df, "涨跌幅")
     turnover = numeric_series(spot_df, "成交额").fillna(0)
 
