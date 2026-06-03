@@ -32,6 +32,7 @@ class MarketSummary:
     limit_down_count: int
     indexes: dict[str, dict[str, float | None]]
     updated_at: str
+    data_source: str
 
     def note(self) -> str:
         index_text = "；".join(
@@ -39,6 +40,7 @@ class MarketSummary:
             for name, item in self.indexes.items()
         )
         return (
+            f"数据源 {self.data_source}；"
             f"成交额 {self.total_turnover_yi:.2f} 亿元；"
             f"上涨 {self.up_count}，下跌 {self.down_count}，平盘 {self.flat_count}；"
             f"涨停 {self.limit_up_count}，跌停 {self.limit_down_count}；"
@@ -115,6 +117,25 @@ def retry_akshare(label: str, func, *args, attempts: int = AKSHARE_ATTEMPTS, **k
     raise RuntimeError(f"{label} failed after {attempts} attempts") from last_exc
 
 
+def retry_tushare(label: str, func, *args, attempts: int = 3, **kwargs):
+    last_exc: Exception | None = None
+    for attempt in range(1, attempts + 1):
+        try:
+            return func(*args, **kwargs)
+        except Exception as exc:
+            last_exc = exc
+            if attempt == attempts:
+                break
+            delay = 5 * attempt
+            print(
+                f"{label} failed on attempt {attempt}/{attempts}: {exc}; "
+                f"retrying in {delay}s",
+                file=sys.stderr,
+            )
+            time.sleep(delay)
+    raise RuntimeError(f"{label} failed after {attempts} attempts") from last_exc
+
+
 def is_trade_day(day: datetime) -> bool:
     try:
         calendar = retry_akshare("trade calendar", ak.tool_trade_date_hist_sina)
@@ -172,6 +193,104 @@ def fetch_indexes() -> dict[str, dict[str, float | None]]:
     return result
 
 
+def tushare_pro():
+    token = os.getenv("TUSHARE_TOKEN", "").strip()
+    if not token:
+        return None
+    try:
+        import tushare as ts
+    except ImportError as exc:
+        raise RuntimeError("TUSHARE_TOKEN is set but tushare is not installed") from exc
+    ts.set_token(token)
+    return ts.pro_api()
+
+
+def fetch_tushare_indexes(pro, date_yyyymmdd: str) -> dict[str, dict[str, float | None]]:
+    targets = {
+        "上证指数": "000001.SH",
+        "深证成指": "399001.SZ",
+        "创业板指": "399006.SZ",
+    }
+    result: dict[str, dict[str, float | None]] = {}
+    for name, ts_code in targets.items():
+        try:
+            df = retry_tushare(
+                f"Tushare index_daily {ts_code}",
+                pro.index_daily,
+                ts_code=ts_code,
+                trade_date=date_yyyymmdd,
+                fields="ts_code,trade_date,close,pct_chg",
+            )
+        except Exception as exc:
+            print(f"Failed to fetch Tushare index {ts_code}: {exc}", file=sys.stderr)
+            result[name] = {"latest": None, "pct_chg": None}
+            continue
+        if df is None or df.empty:
+            result[name] = {"latest": None, "pct_chg": None}
+            continue
+        first = df.iloc[0]
+        result[name] = {
+            "latest": to_float(first.get("close")),
+            "pct_chg": to_float(first.get("pct_chg")),
+        }
+    return result
+
+
+def fetch_tushare_summary(day: datetime) -> MarketSummary | None:
+    pro = tushare_pro()
+    if pro is None:
+        return None
+
+    trade_date = day.strftime("%Y-%m-%d")
+    date_yyyymmdd = day.strftime("%Y%m%d")
+
+    daily = retry_tushare(
+        "Tushare daily",
+        pro.daily,
+        trade_date=date_yyyymmdd,
+        fields="ts_code,trade_date,close,pre_close,pct_chg,amount",
+    )
+    if daily is None or daily.empty:
+        raise RuntimeError(f"Tushare daily returned no rows for {date_yyyymmdd}")
+
+    pct_chg = numeric_series(daily, "pct_chg")
+    turnover = numeric_series(daily, "amount").fillna(0)
+    close = numeric_series(daily, "close")
+
+    limit_up_count = 0
+    limit_down_count = 0
+    try:
+        limits = retry_tushare(
+            "Tushare stk_limit",
+            pro.stk_limit,
+            trade_date=date_yyyymmdd,
+            fields="ts_code,trade_date,up_limit,down_limit",
+        )
+        if limits is not None and not limits.empty:
+            merged = daily[["ts_code", "close"]].merge(limits, on="ts_code", how="left")
+            merged_close = numeric_series(merged, "close")
+            up_limit = numeric_series(merged, "up_limit")
+            down_limit = numeric_series(merged, "down_limit")
+            limit_up_count = int((merged_close.round(3) >= up_limit.round(3)).sum())
+            limit_down_count = int((merged_close.round(3) <= down_limit.round(3)).sum())
+    except Exception as exc:
+        print(f"Failed to calculate Tushare limit counts: {exc}", file=sys.stderr)
+
+    return MarketSummary(
+        trade_date=trade_date,
+        title=f"A股市场 {trade_date}",
+        total_turnover_yi=round(float(turnover.sum()) / 100_000, 2),
+        up_count=int((pct_chg > 0).sum()),
+        down_count=int((pct_chg < 0).sum()),
+        flat_count=int(((pct_chg == 0) | (close == 0)).sum()),
+        limit_up_count=limit_up_count,
+        limit_down_count=limit_down_count,
+        indexes=fetch_tushare_indexes(pro, date_yyyymmdd),
+        updated_at=datetime.now(CN_TZ).isoformat(),
+        data_source="Tushare",
+    )
+
+
 def to_float(value) -> float | None:
     if pd.isna(value):
         return None
@@ -182,6 +301,12 @@ def to_float(value) -> float | None:
 
 
 def fetch_market_summary(day: datetime) -> MarketSummary:
+    if os.getenv("TUSHARE_TOKEN", "").strip():
+        try:
+            return fetch_tushare_summary(day)  # type: ignore[return-value]
+        except Exception as exc:
+            print(f"Tushare fetch failed; falling back to AKShare: {exc}", file=sys.stderr)
+
     spot_df = retry_akshare("A-share spot data", ak.stock_zh_a_spot_em)
     pct_chg = numeric_series(spot_df, "涨跌幅")
     turnover = numeric_series(spot_df, "成交额").fillna(0)
@@ -200,6 +325,7 @@ def fetch_market_summary(day: datetime) -> MarketSummary:
         limit_down_count=fetch_pool_count("stock_zt_pool_dtgc_em", date_yyyymmdd),
         indexes=fetch_indexes(),
         updated_at=datetime.now(CN_TZ).isoformat(),
+        data_source="AKShare",
     )
 
 
@@ -247,6 +373,8 @@ def build_properties(db_properties: dict, summary: MarketSummary) -> dict:
         "备注": summary.note(),
         "摘要": summary.note(),
         "更新时间": summary.updated_at,
+        "数据源": summary.data_source,
+        "Data Source": summary.data_source,
     }
 
     payload: dict = {}

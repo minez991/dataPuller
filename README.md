@@ -10,6 +10,11 @@
 - 上证指数、深证成指、创业板指及其涨跌幅
 - 自动创建或更新当天对应的 Notion 页面
 
+数据源优先级：
+
+1. 如果配置了 `TUSHARE_TOKEN`，优先使用 Tushare Pro。
+2. 如果 Tushare 未配置、当天无数据或接口失败，自动回落到 AKShare。
+
 ## Notion 配置
 
 先在 Notion 建一个 database，并把你的 Notion integration 邀请到这个 database。
@@ -34,6 +39,7 @@
 | 创业板涨跌幅 | Number |
 | 备注 | Text |
 | 更新时间 | Date |
+| 数据源 | Text |
 
 脚本会自动读取 database schema，只更新已经存在的字段。如果你暂时只建了 `名称`、`日期`、`备注`，也能先跑起来。
 
@@ -43,6 +49,7 @@
 
 - `NOTION_TOKEN`: Notion integration secret
 - `NOTION_DATABASE_ID`: Notion database id
+- `TUSHARE_TOKEN`: 可选；配置后优先使用 Tushare Pro
 
 ## 运行时间
 
@@ -58,6 +65,7 @@ GitHub Actions 默认在 A 股交易日收盘后运行：
 ```powershell
 $env:NOTION_TOKEN="secret_xxx"
 $env:NOTION_DATABASE_ID="xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+$env:TUSHARE_TOKEN="xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
 $env:TARGET_DATE="20260603"
 python src/a_share_notion_sync.py
 ```
@@ -74,4 +82,3 @@ git branch -M main
 git remote add origin https://github.com/<你的用户名>/<仓库名>.git
 git push -u origin main
 ```
-

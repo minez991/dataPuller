@@ -34,6 +34,7 @@ jobs:
         env:
           NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
           NOTION_DATABASE_ID: ${{ secrets.NOTION_DATABASE_ID }}
+          TUSHARE_TOKEN: ${{ secrets.TUSHARE_TOKEN }}
           # Optional: override when backfilling, e.g. 20260603.
           TARGET_DATE: ${{ inputs.target_date }}
         run: python src/a_share_notion_sync.py
