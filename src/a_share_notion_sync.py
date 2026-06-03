@@ -346,7 +346,12 @@ def notion_value(prop_type: str, value):
     if prop_type == "rich_text":
         return {"rich_text": [{"text": {"content": str(value)}}]}
     if prop_type == "number":
-        return {"number": None if value is None else float(value)}
+        if value is None:
+            return {"number": None}
+        try:
+            return {"number": float(value)}
+        except (TypeError, ValueError):
+            return None
     if prop_type == "date":
         return {"date": {"start": str(value)}}
     return None
@@ -389,6 +394,12 @@ def build_properties(db_properties: dict, summary: MarketSummary) -> dict:
         converted = notion_value(prop["type"], value)
         if converted is not None:
             payload[name] = converted
+        else:
+            print(
+                f"Skipped Notion property {name!r}: cannot write value to "
+                f"{prop['type']} property",
+                file=sys.stderr,
+            )
     return payload
 
 
